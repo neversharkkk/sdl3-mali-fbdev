@@ -1,6 +1,6 @@
 /*
  * Minimal GLES2 link stub. See egl_stub.c for why this exists.
- * SDL3 loads every gl* entry point through SDL_LoadFunction() at runtime.
+ * SDL3 loads every gl entry point through SDL_LoadFunction() at runtime.
  */
 #include <stddef.h>
 

@@ -4,7 +4,7 @@
  * SDL3 resolves every EGL/GLES entry point at runtime:
  *   - SDL_EGL_LoadLibrary() -> SDL_LoadObject("libEGL.so.1")   (dlopen)
  *   - SDL_EGL_LoadLibrary() -> SDL_LoadObject("libGLESv2.so.2")(dlopen)
- *   - all gl*/egl* symbols via SDL_LoadFunction()/eglGetProcAddress
+ *   - all gl/egl symbols via SDL_LoadFunction()/eglGetProcAddress
  *
  * So the *shared* SDL3 binary has no link-time dependency on them.
  * These stubs exist only so that -Wl,--no-undefined (which SDL3 enables
