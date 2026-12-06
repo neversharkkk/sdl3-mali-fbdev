@@ -98,15 +98,16 @@ jobs:
             -DSDL_PIPEWIRE=ON \
             -DSDL_PIPEWIRE_SHARED=ON \
             -DSDL_SNDIO=OFF \
-            -DSDL_LINUXEV=ON \
             -DSDL_DBUS=OFF \
             -DSDL_IBUS=OFF \
-            -DSDL_TRAY=OFF \
             -DSDL_WERROR=OFF \
             -DSDL_UNIX_CONSOLE_BUILD=ON \
             2>&1 | tee configure.log | tail -45
-          # tee swallows the exit status, so check the log explicitly
-          grep -q "Configuring incomplete" configure.log && { echo "cmake configure FAILED"; exit 1; }
+          # tee swallows the exit status, so verify explicitly
+          if grep -q "Configuring incomplete" configure.log; then
+            echo "cmake configure FAILED"
+            exit 1
+          fi
           test -f build-aarch64/build.ninja
 
       - name: Build
@@ -115,7 +116,12 @@ jobs:
           SDL_DIR=$(cat .sdl3-dir)
           cd "$SDL_DIR"
           cmake --build build-aarch64 --parallel "$(nproc)" 2>&1 | tee build.log | tail -60
-          grep -qiE "error:|FAILED:" build.log && { echo "build FAILED"; exit 1; }
+          # ninja reports failures as "FAILED: <target>" followed by an error line
+          if grep -qE "^FAILED:" build.log; then
+            echo "build FAILED"
+            grep -A15 "^FAILED:" build.log
+            exit 1
+          fi
 
       - name: Verify artifact
         run: |
