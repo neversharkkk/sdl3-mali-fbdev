@@ -205,7 +205,14 @@ bool MALI_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Propertie
     window->flags |= SDL_WINDOW_OPENGL;
 
     if (!_this->egl_data) {
-        if (!SDL_EGL_LoadLibrary(_this, NULL, EGL_DEFAULT_DISPLAY, 0)) {
+        /*
+         * ARM's proprietary libmali is installed as libEGL.so.1 and
+         * libGLESv2.so.2 (both are symlinks to the same libmali.so).
+         * Pass the versioned EGL name explicitly so the loader does not
+         * depend on SDL's per-platform default, which differs between
+         * the Android/Vivante and the desktop-Linux branches.
+         */
+        if (!SDL_EGL_LoadLibrary(_this, "libEGL.so.1", EGL_DEFAULT_DISPLAY, 0)) {
             return false;
         }
     }

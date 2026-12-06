@@ -51,17 +51,6 @@
  #cmakedefine SDL_VIDEO_DRIVER_VIVANTE_VDK 1
  #cmakedefine SDL_VIDEO_DRIVER_OPENVR 1
  #cmakedefine SDL_VIDEO_DRIVER_WAYLAND 1
---- a/src/video/SDL_egl.c
-+++ b/src/video/SDL_egl.c
-@@ -67,7 +67,7 @@
- #define DEFAULT_OGL_ES_PVR (vc4 ? "libGLES_CM.so.1" : "libbrcmGLESv2.so")
- #define DEFAULT_OGL_ES     (vc4 ? "libGLESv1_CM.so.1" : "libbrcmGLESv2.so")
- 
--#elif defined(SDL_VIDEO_DRIVER_ANDROID) || defined(SDL_VIDEO_DRIVER_VIVANTE)
-+#elif defined(SDL_VIDEO_DRIVER_ANDROID) || defined(SDL_VIDEO_DRIVER_VIVANTE) || defined(SDL_VIDEO_DRIVER_MALI)
- // Android
- #define DEFAULT_EGL        "libEGL.so"
- #define DEFAULT_OGL_ES2    "libGLESv2.so"
 --- a/src/video/SDL_sysvideo.h
 +++ b/src/video/SDL_sysvideo.h
 @@ -529,6 +529,7 @@
@@ -205,7 +194,7 @@
 +#endif /* SDL_maliopengles_h_ */
 --- a/src/video/mali-fbdev/SDL_malivideo.c
 +++ b/src/video/mali-fbdev/SDL_malivideo.c
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,283 @@
 +/*
 +  Simple DirectMedia Layer
 +  Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
@@ -413,7 +402,14 @@
 +    window->flags |= SDL_WINDOW_OPENGL;
 +
 +    if (!_this->egl_data) {
-+        if (!SDL_EGL_LoadLibrary(_this, NULL, EGL_DEFAULT_DISPLAY, 0)) {
++        /*
++         * ARM's proprietary libmali is installed as libEGL.so.1 and
++         * libGLESv2.so.2 (both are symlinks to the same libmali.so).
++         * Pass the versioned EGL name explicitly so the loader does not
++         * depend on SDL's per-platform default, which differs between
++         * the Android/Vivante and the desktop-Linux branches.
++         */
++        if (!SDL_EGL_LoadLibrary(_this, "libEGL.so.1", EGL_DEFAULT_DISPLAY, 0)) {
 +            return false;
 +        }
 +    }
