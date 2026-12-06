@@ -103,23 +103,32 @@ jobs:
             -DSDL_IBUS=OFF \
             -DSDL_TRAY=OFF \
             -DSDL_WERROR=OFF \
-            2>&1 | tail -45
+            -DSDL_UNIX_CONSOLE_BUILD=ON \
+            2>&1 | tee configure.log | tail -45
+          # tee swallows the exit status, so check the log explicitly
+          grep -q "Configuring incomplete" configure.log && { echo "cmake configure FAILED"; exit 1; }
+          test -f build-aarch64/build.ninja
 
       - name: Build
         run: |
           cd build
           SDL_DIR=$(cat .sdl3-dir)
           cd "$SDL_DIR"
-          cmake --build build-aarch64 --parallel "$(nproc)" 2>&1 | tail -60
+          cmake --build build-aarch64 --parallel "$(nproc)" 2>&1 | tee build.log | tail -60
+          grep -qiE "error:|FAILED:" build.log && { echo "build FAILED"; exit 1; }
 
       - name: Verify artifact
         run: |
           cd build
           SDL_DIR=$(cat .sdl3-dir)
           cd "$SDL_DIR"
-          LIB=$(find build-aarch64 -name 'libSDL3.so.0.2.10' -type f | head -1)
+          LIB=$(find build-aarch64 -name 'libSDL3.so.0*' -type f -o -name 'libSDL3.so*' -type l | head -1)
+          if [ -z "$LIB" ]; then
+            echo "SDL3 shared library not found; listing build tree:"
+            find build-aarch64 -name 'libSDL3*' -exec ls -l {} \;
+            exit 1
+          fi
           echo "artifact: $LIB"
-          test -n "$LIB"
           mkdir -p "${GITHUB_WORKSPACE}/out"
           cp -L "$LIB" "${GITHUB_WORKSPACE}/out/libSDL3.so.0.2.10"
           echo "=== SONAME / NEEDED ==="
