@@ -1,0 +1,585 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -373,6 +373,7 @@
+ dep_option(SDL_RENDER_METAL        "Enable the Metal render driver" ON "SDL_RENDER;${APPLE}" OFF)
+ dep_option(SDL_RENDER_GPU          "Enable the SDL_GPU render driver" ON "SDL_RENDER;SDL_GPU" OFF)
+ dep_option(SDL_VIVANTE             "Use Vivante EGL video driver" ON "${UNIX_SYS};SDL_CPU_ARM32" OFF)
++dep_option(SDL_MALI                "Use Mali fbdev EGL video driver" OFF "SDL_VIDEO" OFF)
+ dep_option(SDL_VULKAN              "Enable Vulkan support" ON "SDL_VIDEO;ANDROID OR APPLE OR LINUX OR FREEBSD OR WINDOWS" OFF)
+ dep_option(SDL_RENDER_VULKAN       "Enable the Vulkan render driver" ON "SDL_RENDER;SDL_VULKAN" OFF)
+ dep_option(SDL_METAL               "Enable Metal support" ON "APPLE" OFF)
+@@ -1591,6 +1592,7 @@
+     CheckWayland()
+     CheckOpenVR()
+     CheckVivante()
++    CheckMali()
+     CheckVulkan()
+     CheckQNXScreen()
+ 
+--- a/cmake/sdlchecks.cmake
++++ b/cmake/sdlchecks.cmake
+@@ -668,6 +668,22 @@
+ 
+ # Requires:
+ # - n/a
++macro(CheckMali)
++  if(SDL_MALI)
++    if(NOT SDL_VIDEO_OPENGL_EGL)
++      message(FATAL_ERROR "SDL_MALI requires SDL_VIDEO_OPENGL_EGL to be enabled")
++    endif()
++    sdl_glob_sources("${SDL3_SOURCE_DIR}/src/video/mali-fbdev/*.c")
++    set(SDL_VIDEO_DRIVER_MALI 1)
++    set(HAVE_SDL_VIDEO TRUE)
++    # No system EGL headers are needed: SDL3 ships its own Khronos EGL
++    # headers, and ARM's proprietary libmali selects its fbdev winsys at
++    # runtime when the display is opened with EGL_DEFAULT_DISPLAY.
++  endif()
++endmacro()
++
++# Requires:
++# - n/a
+ macro(CheckOpenVR)
+   if(SDL_OPENVR)
+     set(HAVE_OPENVR TRUE)
+--- a/include/build_config/SDL_build_config.h.cmake
++++ b/include/build_config/SDL_build_config.h.cmake
+@@ -373,6 +373,7 @@
+ #cmakedefine SDL_VIDEO_DRIVER_UIKIT 1
+ #cmakedefine SDL_VIDEO_DRIVER_VITA 1
+ #cmakedefine SDL_VIDEO_DRIVER_VIVANTE 1
++#cmakedefine SDL_VIDEO_DRIVER_MALI 1
+ #cmakedefine SDL_VIDEO_DRIVER_VIVANTE_VDK 1
+ #cmakedefine SDL_VIDEO_DRIVER_OPENVR 1
+ #cmakedefine SDL_VIDEO_DRIVER_WAYLAND 1
+--- a/src/video/SDL_egl.c
++++ b/src/video/SDL_egl.c
+@@ -67,7 +67,7 @@
+ #define DEFAULT_OGL_ES_PVR (vc4 ? "libGLES_CM.so.1" : "libbrcmGLESv2.so")
+ #define DEFAULT_OGL_ES     (vc4 ? "libGLESv1_CM.so.1" : "libbrcmGLESv2.so")
+ 
+-#elif defined(SDL_VIDEO_DRIVER_ANDROID) || defined(SDL_VIDEO_DRIVER_VIVANTE)
++#elif defined(SDL_VIDEO_DRIVER_ANDROID) || defined(SDL_VIDEO_DRIVER_VIVANTE) || defined(SDL_VIDEO_DRIVER_MALI)
+ // Android
+ #define DEFAULT_EGL        "libEGL.so"
+ #define DEFAULT_OGL_ES2    "libGLESv2.so"
+--- a/src/video/SDL_sysvideo.h
++++ b/src/video/SDL_sysvideo.h
+@@ -529,6 +529,7 @@
+ extern VideoBootStrap Wayland_preferred_bootstrap;
+ extern VideoBootStrap Wayland_bootstrap;
+ extern VideoBootStrap VIVANTE_bootstrap;
++extern VideoBootStrap MALI_bootstrap;
+ extern VideoBootStrap Emscripten_bootstrap;
+ extern VideoBootStrap OFFSCREEN_bootstrap;
+ extern VideoBootStrap QNX_bootstrap;
+--- a/src/video/SDL_video.c
++++ b/src/video/SDL_video.c
+@@ -95,6 +95,9 @@
+ #ifdef SDL_VIDEO_DRIVER_VIVANTE
+     &VIVANTE_bootstrap,
+ #endif
++#ifdef SDL_VIDEO_DRIVER_MALI
++    &MALI_bootstrap,
++#endif
+ #ifdef SDL_VIDEO_DRIVER_WINDOWS
+     &WINDOWS_bootstrap,
+ #endif
+--- a/src/video/mali-fbdev/SDL_maliopengles.c
++++ b/src/video/mali-fbdev/SDL_maliopengles.c
+@@ -0,0 +1,61 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++
++/**
++ *  \file SDL_maliopengles.c
++ *
++ *  OpenGL ES support for the ARM Mali fbdev video driver.
++ */
++#include "../../SDL_internal.h"
++
++#if defined(SDL_VIDEO_DRIVER_MALI) && defined(SDL_VIDEO_OPENGL_EGL)
++
++#include "SDL_malivideo.h"
++#include "SDL_maliopengles.h"
++
++/* EGL implementation of SDL OpenGL support */
++
++bool MALI_GLES_LoadLibrary(SDL_VideoDevice *_this, const char *path)
++{
++    /* This driver can only ever expose an OpenGL ES context on top of ARM's
++       proprietary fbdev EGL implementation.  Some applications ask for a
++       desktop GL profile by accident (or by default), which would make SDL
++       try to load libGL.so.1 and then fail with EGL_BAD_MATCH in
++       eglBindAPI(), so pin the profile to ES 3 here. */
++    if (_this->gl_config.profile_mask != SDL_GL_CONTEXT_PROFILE_ES) {
++        _this->gl_config.profile_mask = SDL_GL_CONTEXT_PROFILE_ES;
++    }
++    if (_this->gl_config.major_version < 3) {
++        _this->gl_config.major_version = 3;
++        _this->gl_config.minor_version = 0;
++    }
++
++    /* EGL_DEFAULT_DISPLAY lets ARM's fbdev winsys open /dev/fb0 itself.
++       A platform of 0 means "let the implementation decide", which keeps us
++       on the legacy eglGetDisplay() path that libmali actually implements. */
++    return SDL_EGL_LoadLibrary(_this, path, EGL_DEFAULT_DISPLAY, 0);
++}
++
++SDL_EGL_CreateContext_impl(MALI)
++SDL_EGL_SwapWindow_impl(MALI)
++SDL_EGL_MakeCurrent_impl(MALI)
++
++#endif /* SDL_VIDEO_DRIVER_MALI && SDL_VIDEO_OPENGL_EGL */
+--- a/src/video/mali-fbdev/SDL_maliopengles.h
++++ b/src/video/mali-fbdev/SDL_maliopengles.h
+@@ -0,0 +1,52 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++
++/**
++ *  \file SDL_maliopengles.h
++ *
++ *  OpenGL ES support for the ARM Mali fbdev video driver.
++ */
++#include "../../SDL_internal.h"
++
++#ifndef SDL_maliopengles_h_
++#define SDL_maliopengles_h_
++
++#if defined(SDL_VIDEO_DRIVER_MALI) && defined(SDL_VIDEO_OPENGL_EGL)
++
++#include "../SDL_sysvideo.h"
++#include "../SDL_egl_c.h"
++
++/* OpenGLES functions */
++#define MALI_GLES_GetAttribute    SDL_EGL_GetAttribute
++#define MALI_GLES_GetProcAddress  SDL_EGL_GetProcAddressInternal
++#define MALI_GLES_UnloadLibrary   SDL_EGL_UnloadLibrary
++#define MALI_GLES_SetSwapInterval SDL_EGL_SetSwapInterval
++#define MALI_GLES_GetSwapInterval SDL_EGL_GetSwapInterval
++#define MALI_GLES_DestroyContext  SDL_EGL_DestroyContext
++
++extern bool MALI_GLES_LoadLibrary(SDL_VideoDevice *_this, const char *path);
++extern SDL_GLContext MALI_GLES_CreateContext(SDL_VideoDevice *_this, SDL_Window *window);
++extern bool MALI_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window);
++extern bool MALI_GLES_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context);
++
++#endif /* SDL_VIDEO_DRIVER_MALI && SDL_VIDEO_OPENGL_EGL */
++
++#endif /* SDL_maliopengles_h_ */
+--- a/src/video/mali-fbdev/SDL_malivideo.c
++++ b/src/video/mali-fbdev/SDL_malivideo.c
+@@ -0,0 +1,276 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++
++/**
++ *  \file SDL_malivideo.c
++ *
++ *  Video driver for ARM Mali GPUs on the Linux framebuffer (fbdev) platform.
++ *
++ *  The driver is intentionally minimal: there is exactly one display, whose
++ *  geometry is read from /dev/fb0, and exactly one fullscreen window whose
++ *  EGL surface is backed by that framebuffer.  Rendering is done by ARM's
++ *  proprietary libmali EGL/GLES implementation (the "EGL_API_FB" winsys),
++ *  so no DRM/KMS device and no display server are needed.
++ */
++#include "../../SDL_internal.h"
++
++#if defined(SDL_VIDEO_DRIVER_MALI) && defined(SDL_VIDEO_OPENGL_EGL)
++
++#include "../SDL_sysvideo.h"
++#include "../../events/SDL_events_c.h"
++
++#ifdef SDL_INPUT_LINUXEV
++#include "../../core/linux/SDL_evdev.h"
++#endif
++
++#include "SDL_malivideo.h"
++#include "SDL_maliopengles.h"
++
++static void MALI_Destroy(SDL_VideoDevice *device)
++{
++    SDL_free(device->internal);
++    SDL_free(device);
++}
++
++static SDL_VideoDevice *MALI_Create(void)
++{
++    SDL_VideoDevice *device;
++    SDL_VideoData *data;
++
++    device = (SDL_VideoDevice *)SDL_calloc(1, sizeof(SDL_VideoDevice));
++    if (!device) {
++        return NULL;
++    }
++
++    data = (SDL_VideoData *)SDL_calloc(1, sizeof(SDL_VideoData));
++    if (!data) {
++        SDL_free(device);
++        return NULL;
++    }
++
++    device->internal = data;
++
++    /* Setup amount of available displays */
++    device->num_displays = 0;
++
++    /* Set device free function */
++    device->free = MALI_Destroy;
++
++    /* Setup all functions which we can handle */
++    device->VideoInit = MALI_VideoInit;
++    device->VideoQuit = MALI_VideoQuit;
++    device->CreateSDLWindow = MALI_CreateWindow;
++    device->SetWindowTitle = MALI_SetWindowTitle;
++    device->SetWindowPosition = MALI_SetWindowPosition;
++    device->SetWindowSize = MALI_SetWindowSize;
++    device->ShowWindow = MALI_ShowWindow;
++    device->HideWindow = MALI_HideWindow;
++    device->DestroyWindow = MALI_DestroyWindow;
++
++    device->GL_LoadLibrary = MALI_GLES_LoadLibrary;
++    device->GL_GetProcAddress = MALI_GLES_GetProcAddress;
++    device->GL_UnloadLibrary = MALI_GLES_UnloadLibrary;
++    device->GL_CreateContext = MALI_GLES_CreateContext;
++    device->GL_MakeCurrent = MALI_GLES_MakeCurrent;
++    device->GL_SetSwapInterval = MALI_GLES_SetSwapInterval;
++    device->GL_GetSwapInterval = MALI_GLES_GetSwapInterval;
++    device->GL_SwapWindow = MALI_GLES_SwapWindow;
++    device->GL_DestroyContext = MALI_GLES_DestroyContext;
++
++    device->PumpEvents = MALI_PumpEvents;
++
++    return device;
++}
++
++VideoBootStrap MALI_bootstrap = {
++    "mali",
++    "Mali EGL Video Driver",
++    MALI_Create,
++    NULL, /* no ShowMessageBox implementation */
++    false
++};
++
++/*****************************************************************************/
++/* SDL Video and Display initialization/handling functions                   */
++/*****************************************************************************/
++
++bool MALI_VideoInit(SDL_VideoDevice *_this)
++{
++    SDL_VideoData *videodata = _this->internal;
++    SDL_DisplayData *data;
++    SDL_VideoDisplay display;
++    SDL_DisplayMode mode;
++    struct fb_var_screeninfo vinfo;
++    int fd;
++
++    data = (SDL_DisplayData *)SDL_calloc(1, sizeof(SDL_DisplayData));
++    if (!data) {
++        return false;
++    }
++
++    fd = open("/dev/fb0", O_RDWR, 0);
++    if (fd < 0) {
++        SDL_free(data);
++        return SDL_SetError("mali-fbdev: Could not open framebuffer device /dev/fb0");
++    }
++
++    if (ioctl(fd, FBIOGET_VSCREENINFO, &vinfo) < 0) {
++        close(fd);
++        SDL_free(data);
++        return SDL_SetError("mali-fbdev: Could not get framebuffer information");
++    }
++    close(fd);
++
++    data->native_display.width = (unsigned short)vinfo.xres;
++    data->native_display.height = (unsigned short)vinfo.yres;
++
++    SDL_zero(mode);
++    mode.w = vinfo.xres;
++    mode.h = vinfo.yres;
++    /* FIXME: Is there a way to tell the actual refresh rate? */
++    mode.refresh_rate = 60.0f;
++    mode.format = SDL_PIXELFORMAT_RGBX8888;
++
++    SDL_zero(display);
++    display.name = (char *)"Mali";
++    display.desktop_mode = mode;
++    display.internal = data;
++    if (SDL_AddVideoDisplay(&display, false) == 0) {
++        SDL_free(data);
++        return false;
++    }
++
++#ifdef SDL_INPUT_LINUXEV
++    if (!SDL_EVDEV_Init()) {
++        return false;
++    }
++#endif
++
++    return true;
++}
++
++void MALI_VideoQuit(SDL_VideoDevice *_this)
++{
++#ifdef SDL_INPUT_LINUXEV
++    SDL_EVDEV_Quit();
++#endif
++}
++
++bool MALI_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_PropertiesID create_props)
++{
++    SDL_DisplayData *displaydata;
++    SDL_WindowData *data;
++
++    displaydata = (SDL_DisplayData *)SDL_GetDisplayDriverData(SDL_GetPrimaryDisplay());
++    if (!displaydata) {
++        return SDL_SetError("mali-fbdev: No display available");
++    }
++
++    /* Allocate window internal data */
++    data = (SDL_WindowData *)SDL_calloc(1, sizeof(SDL_WindowData));
++    if (!data) {
++        return false;
++    }
++
++    /* Setup driver data for this window */
++    window->internal = data;
++
++    /* There is only one window size for now: the framebuffer size. */
++    window->w = displaydata->native_display.width;
++    window->h = displaydata->native_display.height;
++    window->windowed.w = window->w;
++    window->windowed.h = window->h;
++    window->floating.w = window->w;
++    window->floating.h = window->h;
++
++    /* OpenGL ES is the law here */
++    window->flags |= SDL_WINDOW_OPENGL;
++
++    if (!_this->egl_data) {
++        if (!SDL_EGL_LoadLibrary(_this, NULL, EGL_DEFAULT_DISPLAY, 0)) {
++            return false;
++        }
++    }
++
++    data->egl_surface = SDL_EGL_CreateSurface(_this, window, (NativeWindowType)(uintptr_t)&displaydata->native_display);
++    if (data->egl_surface == EGL_NO_SURFACE) {
++        return SDL_SetError("mali-fbdev: Can't create EGL window surface");
++    }
++
++    /* One window, it always has focus */
++    SDL_SetMouseFocus(window);
++    SDL_SetKeyboardFocus(window);
++
++    /* Window has been successfully created */
++    return true;
++}
++
++void MALI_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
++{
++    SDL_WindowData *data = window->internal;
++
++    if (data) {
++        if (data->egl_surface != EGL_NO_SURFACE) {
++            SDL_EGL_DestroySurface(_this, data->egl_surface);
++            data->egl_surface = EGL_NO_SURFACE;
++        }
++        SDL_free(data);
++    }
++    window->internal = NULL;
++}
++
++void MALI_SetWindowTitle(SDL_VideoDevice *_this, SDL_Window *window)
++{
++}
++
++bool MALI_SetWindowPosition(SDL_VideoDevice *_this, SDL_Window *window)
++{
++    return SDL_Unsupported();
++}
++
++void MALI_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window)
++{
++    /* The framebuffer is a fixed size, so there is nothing to do here. */
++}
++
++void MALI_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window)
++{
++    SDL_SetMouseFocus(window);
++    SDL_SetKeyboardFocus(window);
++}
++
++void MALI_HideWindow(SDL_VideoDevice *_this, SDL_Window *window)
++{
++    SDL_SetMouseFocus(NULL);
++    SDL_SetKeyboardFocus(NULL);
++}
++
++/*****************************************************************************/
++/* SDL event functions                                                       */
++/*****************************************************************************/
++void MALI_PumpEvents(SDL_VideoDevice *_this)
++{
++#ifdef SDL_INPUT_LINUXEV
++    SDL_EVDEV_Poll();
++#endif
++}
++
++#endif /* SDL_VIDEO_DRIVER_MALI && SDL_VIDEO_OPENGL_EGL */
+--- a/src/video/mali-fbdev/SDL_malivideo.h
++++ b/src/video/mali-fbdev/SDL_malivideo.h
+@@ -0,0 +1,98 @@
++/*
++  Simple DirectMedia Layer
++  Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
++
++  This software is provided 'as-is', without any express or implied
++  warranty.  In no event will the authors be held liable for any damages
++  arising from the use of this software.
++
++  Permission is granted to anyone to use this software for any purpose,
++  including commercial applications, and to alter it and redistribute it
++  freely, subject to the following restrictions:
++
++  1. The origin of this software must not be misrepresented; you must not
++     claim that you wrote the original software. If you use this software
++     in a product, an acknowledgment in the product documentation would be
++     appreciated but is not required.
++  2. Altered source versions must be plainly marked as such, and must not be
++     misrepresented as being the original software.
++  3. This notice may not be removed or altered from any source distribution.
++*/
++
++/**
++ *  \file SDL_malivideo.h
++ *
++ *  Video driver for ARM Mali GPUs running on the Linux framebuffer (fbdev)
++ *  platform.  It talks to ARM's proprietary libmali EGL implementation,
++ *  which is compiled for the "EGL_API_FB" winsys, so no DRM/KMS subsystem
++ *  is required at all.
++ *
++ *  This is the SDL3 port of the mali-fbdev driver that muOS and Knulli ship
++ *  for SDL2 on the Allwinner H700 / A133 handhelds.  The native-window
++ *  layout and the EGL call sequence are kept byte-for-byte identical to that
++ *  known-good SDL2 driver so that the same libmali (r20p0) blob works.
++ */
++#include "../../SDL_internal.h"
++
++#ifndef SDL_malivideo_h_
++#define SDL_malivideo_h_
++
++#include "../SDL_sysvideo.h"
++
++#ifdef SDL_VIDEO_OPENGL_EGL
++#include "../SDL_egl_c.h"
++#endif
++
++#include <linux/fb.h>
++#include <sys/ioctl.h>
++#include <sys/types.h>
++#include <fcntl.h>
++#include <unistd.h>
++
++/* ARM's proprietary EGL (egl/src/winsys/linux/mali_egl_winsys_fbdev.c) takes
++   the native window as a pointer to a small struct that starts with the
++   width and the height of the framebuffer window.  This layout is copied
++   verbatim from the SDL2 mali-fbdev driver used by muOS/Knulli, which is
++   known to work against libmali r20p0 on the H700. */
++typedef struct
++{
++    unsigned short width;
++    unsigned short height;
++} MALI_NativeDisplay;
++
++struct SDL_VideoData
++{
++    int fb_fd;
++};
++
++struct SDL_DisplayData
++{
++    MALI_NativeDisplay native_display;
++};
++
++struct SDL_WindowData
++{
++#ifdef SDL_VIDEO_OPENGL_EGL
++    EGLSurface egl_surface;
++#endif
++};
++
++/****************************************************************************/
++/* SDL_VideoDevice functions declaration                                    */
++/****************************************************************************/
++
++/* Display and window functions */
++extern bool MALI_VideoInit(SDL_VideoDevice *_this);
++extern void MALI_VideoQuit(SDL_VideoDevice *_this);
++extern bool MALI_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_PropertiesID create_props);
++extern void MALI_SetWindowTitle(SDL_VideoDevice *_this, SDL_Window *window);
++extern bool MALI_SetWindowPosition(SDL_VideoDevice *_this, SDL_Window *window);
++extern void MALI_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window);
++extern void MALI_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window);
++extern void MALI_HideWindow(SDL_VideoDevice *_this, SDL_Window *window);
++extern void MALI_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window);
++
++/* Event functions */
++extern void MALI_PumpEvents(SDL_VideoDevice *_this);
++
++#endif /* SDL_malivideo_h_ */
