@@ -51,11 +51,12 @@ jobs:
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
             binutils-aarch64-linux-gnu pkg-config file
 
-          # Target (arm64) audio dev headers. ALSA is mandatory; Pulse/PipeWire
-          # are best-effort (muOS has an ALSA bridge, so ALSA alone is sufficient).
+          # Target (arm64) ALSA dev headers. ALSA alone is sufficient: muOS
+          # routes everything through an ALSA bridge, and SDL3 dlopens
+          # libasound.so.2 at runtime. We deliberately skip Pulse/PipeWire dev
+          # packages here: their multiarch pkg-config .pc files have broken
+          # prefix paths under the cross sysroot and would break CMake generate.
           sudo apt-get install -y --no-install-recommends libasound2-dev:arm64
-          sudo apt-get install -y --no-install-recommends \
-            libpulse-dev:arm64 libpipewire-0.3-dev:arm64 || true
 
           # Fail LOUDLY if the mandatory ALSA target dev files are missing.
           for f in \
@@ -124,10 +125,8 @@ jobs:
             -DSDL_OPENGLES=ON \
             -DSDL_ALSA=ON \
             -DSDL_ALSA_SHARED=ON \
-            -DSDL_PULSEAUDIO=ON \
-            -DSDL_PULSEAUDIO_SHARED=ON \
-            -DSDL_PIPEWIRE=ON \
-            -DSDL_PIPEWIRE_SHARED=ON \
+            -DSDL_PULSEAUDIO=OFF \
+            -DSDL_PIPEWIRE=OFF \
             -DSDL_SNDIO=OFF \
             -DSDL_DBUS=OFF \
             -DSDL_IBUS=OFF \
