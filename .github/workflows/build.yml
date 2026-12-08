@@ -139,6 +139,8 @@ jobs:
             exit 1
           fi
           test -f build-aarch64/build.ninja
+          echo "=== ALSA detection result (CMakeCache) ==="
+          grep -iE "ALSA|SDL_AUDIO_DRIVER" build-aarch64/CMakeCache.txt | head -30 || true
 
       - name: Build
         run: |
