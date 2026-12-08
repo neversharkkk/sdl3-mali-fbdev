@@ -27,19 +27,37 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          # The audio backends (ALSA/PulseAudio/PipeWire) are discovered by
-          # CMake's find_package() against the TARGET sysroot libraries + headers.
-          # Without the arm64 -dev packages, CheckALSA() only prints a WARNING and
-          # silently compiles SDL3 with NO audio driver at all -> silent game.
-          # Install both archs' dev packages so every audio backend is found.
+          # The ALSA audio backend is discovered by CMake's find_package(ALSA)
+          # against the TARGET sysroot. Without the arm64 -dev package, CheckALSA()
+          # only prints a WARNING and silently builds SDL3 with NO audio driver
+          # -> a completely silent game on muOS.  We MUST install arm64 ALSA dev.
+          #
+          # Cross-arch apt on Ubuntu: the default sources point at
+          # security.ubuntu.com which has no binary-arm64 index (404).  Pin the
+          # existing amd64 sources to [arch=amd64] and add a dedicated arm64
+          # ports.ubuntu.com source, which is where jammy arm64 packages live.
           sudo dpkg --add-architecture arm64
+          sudo sed -i 's/^deb /deb [arch=amd64] /' /etc/apt/sources.list
+          sudo tee /etc/apt/sources.list.d/arm64-ports.list >/dev/null <<'EOF'
+          deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy main universe
+          deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-updates main universe
+          deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-security main universe
+          EOF
           sudo apt-get update
+
+          # Host (amd64) build tools come from the original sources.
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build git curl xz-utils ca-certificates \
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
-            binutils-aarch64-linux-gnu pkg-config file \
-            libasound2-dev:arm64 libpulse-dev:arm64 libpipewire-0.3-dev:arm64
-          # Fail LOUDLY if a single required arm64 dev package is missing.
+            binutils-aarch64-linux-gnu pkg-config file
+
+          # Target (arm64) audio dev headers. ALSA is mandatory; Pulse/PipeWire
+          # are best-effort (muOS has an ALSA bridge, so ALSA alone is sufficient).
+          sudo apt-get install -y --no-install-recommends libasound2-dev:arm64
+          sudo apt-get install -y --no-install-recommends \
+            libpulse-dev:arm64 libpipewire-0.3-dev:arm64 || true
+
+          # Fail LOUDLY if the mandatory ALSA target dev files are missing.
           for f in \
             /usr/lib/aarch64-linux-gnu/libasound.so \
             /usr/lib/aarch64-linux-gnu/pkgconfig/alsa.pc; do
