@@ -106,7 +106,19 @@ jobs:
           cd build
           SDL_DIR=$(cat .sdl3-dir)
           cd "$SDL_DIR"
+          # CMake's built-in FindALSA cannot locate multiarch paths under the
+          # cross sysroot (it looks for <prefix>/include/alsa/asoundlib.h, but
+          # Ubuntu multiarch puts it at /usr/include/aarch64-linux-gnu/alsa/).
+          # Locate them explicitly and pass to CMake -- this is authoritative.
+          ALSA_HDR=$(find /usr/include/aarch64-linux-gnu -name asoundlib.h | head -1)
+          ALSA_INC=$(dirname "$ALSA_HDR")
+          ALSA_LIB=$(find /usr/lib/aarch64-linux-gnu -name 'libasound.so' | head -1)
+          echo "ALSA_INCLUDE_DIR=$ALSA_INC"
+          echo "ALSA_LIBRARY=$ALSA_LIB"
+          test -n "$ALSA_INC" -a -n "$ALSA_LIB" || { echo "ALSA paths not found"; exit 1; }
           cmake -G Ninja -B build-aarch64 \
+            -DALSA_INCLUDE_DIR="$ALSA_INC" \
+            -DALSA_LIBRARY="$ALSA_LIB" \
             -DCMAKE_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/toolchain/aarch64-linux-gnu.cmake" \
             -DCMAKE_BUILD_TYPE=Release \
             -DSDL_SHARED=ON \
@@ -175,7 +187,7 @@ jobs:
           aarch64-linux-gnu-objdump -T "${GITHUB_WORKSPACE}/out/libSDL3.so.0.2.10" \
             | grep -o "GLIBC_[0-9.]*" | sort -u -V | tail -3
 
-      - name: Verify audio + video backends (diagnostic)
+      - name: Verify audio + video backends (hard fail)
         # Regression guard: a previous build had SDL_AUDIO APIs present but
         # ZERO audio drivers compiled in (find_package(ALSA) silently skipped),
         # resulting in a completely silent game on muOS.  Check the actual
@@ -189,15 +201,16 @@ jobs:
           # With SDL_ALSA_SHARED=ON the backend dlopens libasound at runtime;
           # the authoritative proof it is compiled in is the ALSA driver's
           # embedded strings. Check several markers, require the ALSA ones.
-          echo "=== embedded backend strings (diagnostic) ==="
-          for marker in "ALSA" "alsa" "libasound" "mali" "/dev/fb0"; do
+          echo "=== embedded backend strings (hard check) ==="
+          # The ALSA driver compiles in its name + error strings. Require them.
+          for marker in "libasound.so.2" "mali-fbdev" "/dev/fb0"; do
             if grep -a -q "$marker" "$LIB"; then
               echo "  OK   $marker"
             else
-              echo "  --   $marker not found"
+              echo "  FAIL $marker not embedded in $LIB"
+              exit 1
             fi
           done
-          echo "NOTE: always upload the artifact; local ELF analysis is authoritative."
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
