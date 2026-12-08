@@ -20,8 +20,15 @@
 # Requirements on the build host (Debian/Ubuntu):
 #   sudo dpkg --add-architecture arm64
 #   sudo apt update
+#   sudo dpkg --add-architecture arm64
+#   sudo apt update
 #   sudo apt install -y build-essential cmake ninja-build git curl \
-#        gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+#        gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+#        libasound2-dev:arm64 libpulse-dev:arm64 libpipewire-0.3-dev:arm64
+#
+#   NOTE: the arm64 -dev packages are REQUIRED for audio.  Without them CMake's
+#   CheckALSA() only prints a warning and silently builds SDL3 with NO audio
+#   driver -> the game runs silent.  The verify step below hard-fails on this.
 #
 # Usage:
 #   ./build-sdl3-mali.sh
@@ -169,6 +176,16 @@ if command -v "${CROSS}nm" >/dev/null 2>&1; then
     else
         warn "MALI_bootstrap not found - is SDL_MALI=ON really applied?"
     fi
+fi
+
+# Hard-fail if the audio driver SONAME is missing.  A previous build shipped a
+# silent library because the arm64 ALSA dev package was not installed and CMake
+# silently skipped the backend.  Check for the embedded driver name string.
+log "verifying audio backend is compiled in"
+if grep -a -q "libasound.so.2" "$LIB"; then
+    log "OK: ALSA audio backend embedded (libasound.so.2)"
+else
+    die "ALSA audio backend MISSING - install libasound2-dev:arm64 and rebuild"
 fi
 
 cat <<EOF

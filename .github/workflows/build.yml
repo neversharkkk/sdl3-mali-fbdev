@@ -27,11 +27,24 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          # The audio backends (ALSA/PulseAudio/PipeWire) are discovered by
+          # CMake's find_package() against the TARGET sysroot libraries + headers.
+          # Without the arm64 -dev packages, CheckALSA() only prints a WARNING and
+          # silently compiles SDL3 with NO audio driver at all -> silent game.
+          # Install both archs' dev packages so every audio backend is found.
+          sudo dpkg --add-architecture arm64
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build git curl xz-utils ca-certificates \
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
-            binutils-aarch64-linux-gnu pkg-config file
+            binutils-aarch64-linux-gnu pkg-config file \
+            libasound2-dev:arm64 libpulse-dev:arm64 libpipewire-0.3-dev:arm64
+          # Fail LOUDLY if a single required arm64 dev package is missing.
+          for f in \
+            /usr/lib/aarch64-linux-gnu/libasound.so \
+            /usr/lib/aarch64-linux-gnu/pkgconfig/alsa.pc; do
+            test -e "$f" || { echo "MISSING target dep: $f"; exit 1; }
+          done
 
       - name: Fetch SDL3 source
         run: |
@@ -142,6 +155,27 @@ jobs:
           echo "=== max GLIBC required ==="
           aarch64-linux-gnu-objdump -T "${GITHUB_WORKSPACE}/out/libSDL3.so.0.2.10" \
             | grep -o "GLIBC_[0-9.]*" | sort -u -V | tail -3
+
+      - name: Verify audio + video backends (hard fail)
+        # Regression guard: a previous build had SDL_AUDIO APIs present but
+        # ZERO audio drivers compiled in (find_package(ALSA) silently skipped),
+        # resulting in a completely silent game on muOS.  Check the actual
+        # driver SONAMEs / backend strings are embedded in the artifact.
+        run: |
+          set -e
+          LIB="${GITHUB_WORKSPACE}/out/libSDL3.so.0.2.10"
+          echo "=== embedded backend markers ==="
+          for marker in "libasound.so.2" "mali" "/dev/fb0"; do
+            if grep -a -q "$marker" "$LIB"; then
+              echo "  OK   $marker"
+            else
+              echo "  FAIL $marker not embedded in $LIB"
+              exit 1
+            fi
+          done
+          echo "=== configure.log audio backend lines ==="
+          grep -iE "alsa|pulseaudio|pipewire" \
+            build/SDL3-3.2.10/build-aarch64/CMakeCache.txt | grep -E "HAVE_|SDL_" | head -20 || true
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
